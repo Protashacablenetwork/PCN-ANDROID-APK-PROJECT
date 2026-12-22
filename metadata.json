@@ -1,0 +1,6 @@
+{
+  "name": "APKForge — Android APK Project Packager",
+  "description": "Convert any web app, ZIP archive, or HTML project into a complete, zero-omission Android Studio Gradle APK project ZIP with GitHub Actions cloud build workflow and multi-density launcher icons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

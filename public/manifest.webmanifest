@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "APKForge — Android APK Project Packager",
+  "short_name": "APKForge",
+  "description": "Convert any web app, ZIP archive, or HTML project into a complete Android Studio Gradle APK project ZIP.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#047857",
+  "background_color": "#F6F7F9",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

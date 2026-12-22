@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#047857" />
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="#065F46" fill-opacity="0.35" />
+  <!-- Geometric package cube + Android arch mark -->
+  <path d="M256 128L368 192V320L256 384L144 320V192L256 128Z" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linejoin="round" />
+  <path d="M144 192L256 256L368 192" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linejoin="round" />
+  <path d="M256 256V384" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="22" fill="#A7F3D0" />
+</svg>
