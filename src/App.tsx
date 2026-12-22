@@ -32,13 +32,13 @@ const INITIAL_CONFIG: ApkConfig = {
   minSdk: 24,
   targetSdk: 35,
   compileSdk: 35,
-  themeColor: '#04362c',
-  backgroundColor: '#042b23',
+  themeColor: '#E52E2E',
+  backgroundColor: '#ffffff',
   statusBarDarkIcons: false,
   orientation: 'portrait',
   sourceMode: 'github',
   targetUrl: 'https://protashacablenetwork.github.io/Protasha-Portal/',
-  customHtml: defaultSampleHtml('প্রত্যাশা ক্যাবল নেটওয়ার্ক', '#04362c'),
+  customHtml: defaultSampleHtml('প্রত্যাশা ক্যাবল নেটওয়ার্ক', '#E52E2E'),
   userAgent: '',
   deepLinkHost: 'protashacablenetwork.github.io',
   permissions: {
@@ -70,8 +70,8 @@ const INITIAL_CONFIG: ApkConfig = {
   icon: {
     mode: 'upload',
     text: 'PC',
-    bgColorStart: '#04362c',
-    bgColorEnd: '#042b23',
+    bgColorStart: '#E52E2E',
+    bgColorEnd: '#B91C1C',
     fgColor: '#FFFFFF',
     useGradient: true,
     uploadedDataUrl: '/protasha-repo/protasha-logo.png',
@@ -437,6 +437,7 @@ export default function App() {
                             <code className="font-mono">apple-touch-icon.png</code>,{' '}
                             <code className="font-mono">favicon.ico</code>,{' '}
                             <code className="font-mono">firebase-messaging-sw.js</code>,{' '}
+                            <code className="font-mono">hero-templates/*</code> (৮টি হিরো ছবি),{' '}
                             <code className="font-mono">ay-byay.html</code>,{' '}
                             <code className="font-mono">bill-manager-pro.html</code>,{' '}
                             <code className="font-mono">version.json</code>, সব JS/CSS চাঙ্ক ও থিম ছবি,{' '}
