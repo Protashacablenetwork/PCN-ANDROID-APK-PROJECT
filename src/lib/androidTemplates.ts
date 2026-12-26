@@ -1382,8 +1382,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          SDK_DIR="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=\$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=\$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="\$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "\$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          set +o pipefail
+          yes | "\$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "\$SDKMANAGER" "platform-tools" "platforms;android-${config.compileSdk}" "build-tools;${config.compileSdk}.0.0"
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4

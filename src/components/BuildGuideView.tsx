@@ -17,11 +17,13 @@ export const BuildGuideView: React.FC<BuildGuideViewProps> = ({
 
   const alias = config.signingKeyAlias.trim() || 'upload';
   const appSlug =
-    config.appName
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'android-app';
+    config.sourceMode === 'github'
+      ? 'protasha-portal'
+      : config.appName
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'android-app';
 
   const cliDebugCmd = `./scripts/build-apk.sh debug`;
   const keystoreCmd = `keytool -genkey -v -keystore release.jks -alias ${alias} -keyalg RSA -keysize 2048 -validity 10000`;
@@ -50,8 +52,19 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          SDK_DIR="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=\$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=\$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="\$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "\$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          set +o pipefail
+          yes | "\$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "\$SDKMANAGER" "platform-tools" "platforms;android-${config.compileSdk}" "build-tools;${config.compileSdk}.0.0"
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -104,6 +117,9 @@ jobs:
             01. পিসি বা Android Studio ছাড়াই (GitHub Actions — সবচেয়ে সহজ)
           </h2>
           <span className="text-xs font-medium text-emerald-700 whitespace-nowrap">প্রস্তাবিত</span>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+          <strong>গুরুত্বপূর্ণ:</strong> <code className="font-mono">PCN-ANDROID-APK-PROJECT</code> বা ওয়েব রিপোজিটরিতে <code className="font-mono">build-apk.yml</code> রাখলে APK তৈরি হবে না (ওখানে <code className="font-mono">app/</code> বা <code className="font-mono">build.gradle.kts</code> নেই)। অবশ্যই একটি <strong>নতুন আলাদা GitHub repository</strong> খুলে আনজিপ করা Android প্রজেক্ট ফাইলগুলো ওখানে আপলোড করুন।
         </div>
         <ol className="list-decimal list-inside space-y-2 text-sm text-slate-700 leading-relaxed">
           <li>
