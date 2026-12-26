@@ -1,20 +1,20 @@
 {
   "repoUrl": "https://github.com/Protashacablenetwork/Protasha-Portal.git",
-  "commitSha": "a97207d",
-  "commitDate": "2026-12-26 03:05:07 +0600",
+  "commitSha": "b99cbc7",
+  "commitDate": "2026-12-26T05:46:45.738Z",
   "appName": "প্রত্যাশা ক্যাবল নেটওয়ার্ক",
   "shortName": "প্রত্যাশা",
   "packageName": "com.protasha.portal",
-  "versionName": "2.9.9",
-  "buildNumber": 299,
+  "versionName": "3.0.0",
+  "buildNumber": 300,
   "themeColor": "#E52E2E",
   "backgroundColor": "#ffffff",
   "logoUrl": "/protasha-repo/protasha-logo.png",
   "webBuildFileCount": 114,
-  "webBuildZipBytes": 7132689,
-  "sourceFileCount": 241,
-  "sourceZipBytes": 7310270,
+  "webBuildZipBytes": 7170592,
+  "sourceFileCount": 376,
+  "sourceZipBytes": 21934080,
   "excludedUnusedScreenshotsCount": 0,
   "githubPagesCandidate": "https://protashacablenetwork.github.io/Protasha-Portal/",
-  "bundledAt": "2026-12-25T21:07:23.058Z"
+  "bundledAt": "2026-12-26T05:46:45.738Z"
 }

@@ -27,6 +27,47 @@ export const BuildGuideView: React.FC<BuildGuideViewProps> = ({
   const keystoreCmd = `keytool -genkey -v -keystore release.jks -alias ${alias} -keyalg RSA -keysize 2048 -validity 10000`;
   const base64Cmd = `base64 -w 0 release.jks   # macOS: base64 -i release.jks`;
 
+  const workflowYaml = `name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${appSlug}-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30`;
+
   const copyText = async (key: string, text: string) => {
     await navigator.clipboard.writeText(text);
     setCopiedKey(key);
@@ -57,7 +98,7 @@ export const BuildGuideView: React.FC<BuildGuideViewProps> = ({
       </div>
 
       {/* Method 1 */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-3">
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900">
             01. পিসি বা Android Studio ছাড়াই (GitHub Actions — সবচেয়ে সহজ)
@@ -65,11 +106,41 @@ export const BuildGuideView: React.FC<BuildGuideViewProps> = ({
           <span className="text-xs font-medium text-emerald-700 whitespace-nowrap">প্রস্তাবিত</span>
         </div>
         <ol className="list-decimal list-inside space-y-2 text-sm text-slate-700 leading-relaxed">
-          <li>ডাউনলোড করা <code>.zip</code> ফাইলটি আনজিপ করুন।</li>
-          <li>GitHub-এ একটি নতুন রিপোজিটরি তৈরি করে সব ফাইল (অবশ্যই <code className="font-mono text-xs">.github/workflows/build-apk.yml</code> সহ) আপলোড বা push করুন।</li>
-          <li>রিপোজিটরির <strong>Actions</strong> ট্যাবে ক্লিক করুন — <strong>Build Android APK</strong> স্বয়ংক্রিয়ভাবে চলবে।</li>
-          <li>বিল্ড শেষ হলে <strong>Artifacts</strong> সেকশন থেকে <code className="font-mono text-xs">{appSlug}-debug-apk</code> ডাউনলোড করে আপনার ফোনে ইনস্টল করুন।</li>
+          <li>
+            প্রথমে <strong>FreeWebToApk ZIP নয়</strong>, উপরের সবুজ <strong>সম্পূর্ণ ZIP ডাউনলোড</strong> বাটন থেকে Android Studio প্রজেক্ট <code className="font-mono text-xs">.zip</code> ডাউনলোড করে আনজিপ করুন।
+          </li>
+          <li>
+            GitHub-এ একটি <strong>নতুন খালি repository</strong> তৈরি করে আনজিপ করা সব ফাইল (<code className="font-mono text-xs">app/</code>, <code className="font-mono text-xs">build.gradle.kts</code>, <code className="font-mono text-xs">settings.gradle.kts</code>, <code className="font-mono text-xs">gradle/</code>) আপলোড করুন।
+          </li>
+          <li>
+            মোবাইল থেকে আপলোড করলে লুকানো <code className="font-mono text-xs">.github</code> ফোল্ডার বাদ পড়ে যায়—তখন Actions ট্যাবে <em>Choose a workflow</em> দেখালে Deno/Webpack কোনোটাই সিলেক্ট না করে উপরের <strong>set up a workflow yourself →</strong> লিংকে চাপুন।
+          </li>
+          <li>
+            ফাইলের নাম দিন <code className="font-mono text-xs">.github/workflows/build-apk.yml</code>, নিচের YAML কোডটি কপি করে পেস্ট করুন এবং <strong>Commit changes</strong> চাপুন।
+          </li>
+          <li>
+            বিল্ড শেষ হলে <strong>Actions → Build Android APK → Artifacts</strong> থেকে <code className="font-mono text-xs">{appSlug}-debug-apk</code> ডাউনলোড করুন (ভেতরেই <code className="font-mono text-xs">.apk</code> ফাইল থাকবে)।
+          </li>
         </ol>
+
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <p className="text-xs font-medium text-slate-600">
+              GitHub Actions YAML (<code className="font-mono">.github/workflows/build-apk.yml</code>)
+            </p>
+            <button
+              type="button"
+              onClick={() => copyText('workflow', workflowYaml)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+            >
+              {copiedKey === 'workflow' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedKey === 'workflow' ? 'কপি হয়েছে' : 'YAML কপি করুন'}</span>
+            </button>
+          </div>
+          <pre className="rounded-lg bg-slate-900 px-4 py-3 text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto">
+            {workflowYaml}
+          </pre>
+        </div>
       </section>
 
       {/* Method 2 */}
