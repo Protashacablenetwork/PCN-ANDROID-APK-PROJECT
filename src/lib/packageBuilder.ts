@@ -31,7 +31,7 @@ export interface BundledRepoData {
 }
 
 const TEXT_EXTENSIONS = new Set([
-  'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json',
+  'html', 'htm', 'css', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json', 'php',
   'xml', 'svg', 'txt', 'md', 'yml', 'yaml', 'kts', 'kt', 'java', 'properties',
   'pro', 'sh', 'bat', 'webmanifest', 'csv', 'gitignore', 'example', 'rules', 'lock',
 ]);
@@ -272,7 +272,42 @@ export async function assemblePackage(
       });
     }
 
-    // 4. Optional full original GitHub source code backup inside original-source/ (ALL 115 files!)
+    // Always sync api-config.json and window.__PCN_API_BASE__ from config.apiBaseUrl so FreeWebToApk ZIP (even on file://) and Android Studio APK resolve the OTP server immediately
+    const normalizedApiBase = config.apiBaseUrl.trim().replace(/\/+$/, '');
+    const apiCfgText = JSON.stringify({ apiBaseUrl: normalizedApiBase }, null, 2) + '\n';
+    const apiCfgBytes = utf8Bytes(apiCfgText);
+    generated.push({
+      path: 'app/src/main/assets/www/api-config.json',
+      category: 'web',
+      isBinary: false,
+      contentText: apiCfgText,
+      contentBytes: apiCfgBytes,
+      mimeType: 'application/json',
+      size: apiCfgBytes.byteLength,
+      sha256: await sha256Hex(apiCfgBytes),
+    });
+
+    if (normalizedApiBase) {
+      const idxPos = generated.findIndex((g) => g.path === 'app/src/main/assets/www/index.html');
+      if (idxPos !== -1) {
+        const rawHtml = generated[idxPos].contentText ?? decodeUtf8(generated[idxPos].contentBytes || new Uint8Array());
+        const cleanedHtml = rawHtml.replace(/<script[^>]*data-pcn-api-base[^>]*>[\s\S]*?<\/script>\s*/gi, '');
+        const apiScript = `<script data-pcn-api-base>window.__PCN_API_BASE__=${JSON.stringify(normalizedApiBase)};</script>`;
+        const updatedHtml = /<head[^>]*>/i.test(cleanedHtml)
+          ? cleanedHtml.replace(/<head([^>]*)>/i, `<head$1>\n    ${apiScript}`)
+          : `${apiScript}\n${cleanedHtml}`;
+        const updatedBytes = utf8Bytes(updatedHtml);
+        generated[idxPos] = {
+          ...generated[idxPos],
+          contentText: updatedHtml,
+          contentBytes: updatedBytes,
+          size: updatedBytes.byteLength,
+          sha256: await sha256Hex(updatedBytes),
+        };
+      }
+    }
+
+    // 4. Optional full original GitHub source code backup inside original-source/ (ALL repo files!)
     if (config.includeOriginalSource) {
       for (const f of bundledRepo.sourceFiles) {
         const targetPath = `original-source/${f.path}`;

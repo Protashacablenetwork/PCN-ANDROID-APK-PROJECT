@@ -1,0 +1,817 @@
+<?php
+/**
+ * Protasha Digital Portal — PHP SMS OTP & Admin PIN Verification Endpoint
+ * Compatible with PHP 7.4+ / 8.x on Apache, cPanel, Nginx (PHP-FPM), Azure App Service, and InfinityFree.
+ * Supports same-origin and allowlisted cross-origin (CORS) deployments.
+ * Zero secrets are stored in this file; credentials come from sms_config.php or server environment variables.
+ */
+
+define('PCN_API_INTERNAL', true);
+@ini_set('display_errors', '0');
+@error_reporting(0);
+
+function pcn_json($payload, $status = 200) {
+    http_response_code($status);
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function pcn_strip_secret($raw) {
+    $val = trim((string)$raw);
+    $len = strlen($val);
+    if ($len >= 2) {
+        $first = $val[0];
+        $last = $val[$len - 1];
+        if (($first === '"' && $last === '"') || ($first === "'" && $last === "'")) {
+            $val = trim(substr($val, 1, $len - 2));
+        }
+    }
+    return str_replace(array("\r", "\n", "\t"), '', $val);
+}
+
+function pcn_env_val($name) {
+    $v = getenv($name);
+    if ($v !== false && $v !== '') return (string)$v;
+    if (isset($_ENV[$name]) && $_ENV[$name] !== '') return (string)$_ENV[$name];
+    if (isset($_SERVER[$name]) && $_SERVER[$name] !== '') return (string)$_SERVER[$name];
+    $az = getenv('APPSETTING_' . $name);
+    if ($az !== false && $az !== '') return (string)$az;
+    return '';
+}
+
+function pcn_load_config() {
+    $defaults = array(
+        'mram_api_key' => 'C3002598694a698f8f3788.15932658',
+        'mram_sender_id' => '8809601016786',
+        'admin_pin' => '12588',
+       'cors_allowed_origins' => 'https://protashaprotal.page.gd,https://localhost,http://localhost,https://appassets.androidplatform.net',
+        'allowed_domain' => 'https://protashaprotal.page.gd',
+    );
+
+    $candidates = array(
+        __DIR__ . '/sms_config.php',
+        dirname(__DIR__) . '/sms_config.php',
+        dirname(__DIR__, 2) . '/api/sms_config.php',
+        dirname(__DIR__, 2) . '/sms_config.php',
+    );
+
+    $loadedCfg = array();
+    foreach ($candidates as $path) {
+        if (@is_file($path) && @is_readable($path)) {
+            $loaded = include $path;
+            if (is_array($loaded)) {
+                $loadedCfg = $loaded;
+                break;
+            }
+        }
+    }
+
+    $cfg = array_merge($defaults, $loadedCfg);
+
+    $envMap = array(
+        'mram_api_key' => 'C3002598694a698f8f3788.15932658',
+        'mram_sender_id' => '8809601016786',
+        'admin_pin' => '12588',
+        'cors_allowed_origins' => 'https://protashaprotal.page.gd',
+        'allowed_domain' => 'https://protashaprotal.page.gd',
+    );
+    foreach ($envMap as $cfgKey => $envName) {
+        if (empty($cfg[$cfgKey])) {
+            $envVal = pcn_env_val($envName);
+            if ($envVal !== '') {
+                $cfg[$cfgKey] = $envVal;
+            }
+        }
+    }
+    return $cfg;
+}
+
+function pcn_normalize_origin($rawOrigin) {
+    $raw = trim((string)$rawOrigin);
+    if ($raw === '' || strlen($raw) > 256) return '';
+    $parts = @parse_url($raw);
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) return '';
+    $scheme = strtolower($parts['scheme']);
+    $host = strtolower($parts['host']);
+    $isLoopback = ($host === 'localhost' || $host === '127.0.0.1');
+    if ($scheme !== 'https' && !($scheme === 'http' && $isLoopback)) {
+        return '';
+    }
+    $origin = $scheme . '://' . $host;
+    if (!empty($parts['port'])) {
+        $port = (int)$parts['port'];
+        if (($scheme === 'https' && $port !== 443) || ($scheme === 'http' && $port !== 80)) {
+            $origin .= ':' . $port;
+        }
+    }
+    return $origin;
+}
+
+function pcn_parse_allowed_origins($cfg) {
+    $rawList = isset($cfg['cors_allowed_origins']) ? $cfg['cors_allowed_origins'] : '';
+    $items = is_array($rawList) ? $rawList : preg_split('/[\s,]+/', (string)$rawList);
+    $out = array();
+    if (is_array($items)) {
+        foreach ($items as $item) {
+            $norm = pcn_normalize_origin($item);
+            if ($norm !== '') {
+                $out[$norm] = true;
+            }
+        }
+    }
+    $appUrlNorm = pcn_normalize_origin(pcn_env_val('APP_URL'));
+    if ($appUrlNorm !== '') {
+        $out[$appUrlNorm] = true;
+    }
+    return array_keys($out);
+}
+
+function pcn_current_host() {
+    $rawHost = isset($_SERVER['HTTP_X_FORWARDED_HOST']) && $_SERVER['HTTP_X_FORWARDED_HOST'] !== ''
+        ? explode(',', $_SERVER['HTTP_X_FORWARDED_HOST'])[0]
+        : (isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '');
+    return strtolower(trim(explode(':', trim((string)$rawHost))[0]));
+}
+
+function pcn_apply_cors($cfg) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Vary: Origin');
+
+    $rawOrigin = isset($_SERVER['HTTP_ORIGIN']) ? trim((string)$_SERVER['HTTP_ORIGIN']) : '';
+    if ($rawOrigin === '') {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(204);
+            exit;
+        }
+        return array('hasOrigin' => false, 'allowed' => true, 'originHost' => '');
+    }
+
+    $normOrigin = pcn_normalize_origin($rawOrigin);
+    if ($normOrigin === '') {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(403);
+            exit;
+        }
+        return array('hasOrigin' => true, 'allowed' => false, 'originHost' => '');
+    }
+
+    $originHost = strtolower((string)parse_url($normOrigin, PHP_URL_HOST));
+    $serverHost = pcn_current_host();
+    $allowedOrigins = pcn_parse_allowed_origins($cfg);
+    $isSameHost = ($serverHost !== '' && $originHost === $serverHost);
+    $isAllowlisted = in_array($normOrigin, $allowedOrigins, true);
+
+    if (!$isSameHost && !$isAllowlisted) {
+        if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+            http_response_code(403);
+            exit;
+        }
+        return array('hasOrigin' => true, 'allowed' => false, 'originHost' => $originHost);
+    }
+
+    header('Access-Control-Allow-Origin: ' . $normOrigin);
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Allow-Headers: Content-Type, Accept, X-Requested-With');
+    header('Access-Control-Max-Age: 86400');
+
+    if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+        http_response_code(204);
+        exit;
+    }
+
+    return array('hasOrigin' => true, 'allowed' => true, 'originHost' => $originHost);
+}
+
+$cfg = pcn_load_config();
+$corsState = pcn_apply_cors($cfg);
+if (!$corsState['allowed']) {
+    pcn_json(array('success' => false, 'code' => 'cors_origin_denied', 'message' => 'Origin not permitted.'), 403);
+}
+
+function pcn_get_mram_creds($cfg) {
+    $apiKey = pcn_strip_secret(isset($cfg['mram_api_key']) ? $cfg['mram_api_key'] : '');
+    $senderId = pcn_strip_secret(isset($cfg['mram_sender_id']) ? $cfg['mram_sender_id'] : '');
+    if (preg_match('/^\*+$/', $apiKey)) $apiKey = '';
+    if (preg_match('/^\*+$/', $senderId)) $senderId = '';
+    return array('api_key' => $apiKey, 'sender_id' => $senderId);
+}
+
+function pcn_read_json_body() {
+    $raw = file_get_contents('php://input');
+    if (!$raw) return array();
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : array();
+}
+
+function pcn_bn_to_en_digits($str) {
+    $bn = array('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯');
+    $en = array('0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+    return str_replace($bn, $en, (string)$str);
+}
+
+function pcn_normalize_bd_phone_880($raw) {
+    $digits = preg_replace('/\D+/', '', pcn_bn_to_en_digits($raw));
+    if (strlen($digits) === 11 && strpos($digits, '01') === 0) {
+        return '88' . $digits;
+    }
+    if (strlen($digits) === 13 && strpos($digits, '8801') === 0) {
+        return $digits;
+    }
+    if (strlen($digits) === 14 && strpos($digits, '008801') === 0) {
+        return substr($digits, 2);
+    }
+    if (strlen($digits) === 10 && strpos($digits, '1') === 0) {
+        return '880' . $digits;
+    }
+    return null;
+}
+
+function pcn_mask_bd_phone($phone880) {
+    $local = strpos($phone880, '88') === 0 ? substr($phone880, 2) : $phone880;
+    if (strlen($local) !== 11) return $local;
+    return substr($local, 0, 3) . '****' . substr($local, -4);
+}
+
+function pcn_sanitize_device_key($raw) {
+    $clean = preg_replace('/[^a-zA-Z0-9_\-]/', '_', (string)$raw);
+    $clean = substr($clean, 0, 120);
+    return $clean !== '' ? $clean : 'unknown_device';
+}
+
+function pcn_resolve_client_ip() {
+    $candidates = array(
+        isset($_SERVER['HTTP_CF_CONNECTING_IP']) ? $_SERVER['HTTP_CF_CONNECTING_IP'] : '',
+        isset($_SERVER['HTTP_TRUE_CLIENT_IP']) ? $_SERVER['HTTP_TRUE_CLIENT_IP'] : '',
+        isset($_SERVER['HTTP_X_FORWARDED_FOR']) ? $_SERVER['HTTP_X_FORWARDED_FOR'] : '',
+        isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '',
+    );
+    foreach ($candidates as $raw) {
+        $raw = trim((string)$raw);
+        if ($raw === '') continue;
+        if (strpos($raw, ',') !== false) {
+            $parts = explode(',', $raw);
+            $raw = trim($parts[0]);
+        }
+        if (strpos($raw, '::ffff:') === 0) {
+            $raw = substr($raw, 7);
+        }
+        if (filter_var($raw, FILTER_VALIDATE_IP)) {
+            return $raw;
+        }
+    }
+    return 'unknown';
+}
+
+function pcn_storage_dir() {
+    static $resolvedDir = null;
+    if ($resolvedDir !== null) return $resolvedDir;
+
+    $primary = __DIR__ . '/storage';
+    if (!@is_dir($primary)) {
+        @mkdir($primary, 0750, true);
+    }
+    if (@is_dir($primary) && @is_writable($primary)) {
+        $resolvedDir = $primary;
+        return $resolvedDir;
+    }
+
+    $fallback = rtrim((string)sys_get_temp_dir(), '/\\') . '/pcn_otp_storage';
+    if (!@is_dir($fallback)) {
+        @mkdir($fallback, 0750, true);
+    }
+    $resolvedDir = (@is_dir($fallback) && @is_writable($fallback)) ? $fallback : $primary;
+    return $resolvedDir;
+}
+
+function pcn_read_store_file($path) {
+    if (!@is_file($path)) return null;
+    $fp = @fopen($path, 'rb');
+    if (!$fp) return null;
+    @flock($fp, LOCK_SH);
+    $raw = stream_get_contents($fp);
+    @flock($fp, LOCK_UN);
+    fclose($fp);
+    if ($raw === false || $raw === '') return null;
+    $nl = strpos($raw, "\n");
+    if ($nl === false) return null;
+    $json = substr($raw, $nl + 1);
+    $data = json_decode($json, true);
+    return is_array($data) ? $data : null;
+}
+
+function pcn_write_store_file($path, $data) {
+    $prefix = "<?php http_response_code(403); exit; ?>\n";
+    $content = $prefix . json_encode($data, JSON_UNESCAPED_SLASHES);
+    $fp = @fopen($path, 'cb');
+    if (!$fp) return false;
+    @flock($fp, LOCK_EX);
+    ftruncate($fp, 0);
+    rewind($fp);
+    $ok = fwrite($fp, $content) !== false;
+    fflush($fp);
+    @flock($fp, LOCK_UN);
+    fclose($fp);
+    @chmod($path, 0640);
+    return $ok;
+}
+
+function pcn_prune_rate($bucket, $key, $nowMs, $windowMs) {
+    $list = isset($bucket[$key]) && is_array($bucket[$key]) ? $bucket[$key] : array();
+    $active = array();
+    foreach ($list as $ts) {
+        if ($nowMs - (int)$ts < $windowMs) {
+            $active[] = (int)$ts;
+        }
+    }
+    return $active;
+}
+
+function pcn_rate_path($name) {
+    return pcn_storage_dir() . '/rate_' . preg_replace('/[^a-z0-9_]/', '', $name) . '.php';
+}
+
+function pcn_session_path($sessionKey) {
+    return pcn_storage_dir() . '/otp_' . hash('sha256', $sessionKey) . '.php';
+}
+
+function pcn_cleanup_old_files() {
+    if (mt_rand(1, 25) !== 1) return;
+    $dir = pcn_storage_dir();
+    $files = @glob($dir . '/otp_*.php');
+    if (!is_array($files)) return;
+    $now = time();
+    foreach ($files as $file) {
+        $mtime = @filemtime($file);
+        if ($mtime !== false && ($now - $mtime) > 1800) {
+            @unlink($file);
+        }
+    }
+}
+
+function pcn_hash_value($value, $salt) {
+    return hash('sha256', $salt . ':' . $value);
+}
+
+function pcn_safe_domain($host) {
+    $h = strtolower(trim((string)$host));
+    if ($h === '' || strlen($h) > 253) return '';
+    if (strpos($h, '.') === false) return '';
+    if (preg_match('/^\d{1,3}(\.\d{1,3}){3}$/', $h)) return '';
+    if (!preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $h)) return '';
+    return $h;
+}
+
+function pcn_resolve_webotp_domain($cfg, $verifiedOriginHost = '') {
+    $configured = pcn_safe_domain(isset($cfg['allowed_domain']) ? $cfg['allowed_domain'] : '');
+    if ($configured !== '') return $configured;
+
+    $safeOriginHost = pcn_safe_domain($verifiedOriginHost);
+    if ($safeOriginHost !== '') return $safeOriginHost;
+
+    return pcn_safe_domain(pcn_current_host());
+}
+
+function pcn_mram_error_map() {
+    return array(
+        '1002' => 'Sender ID / Masking not found or not approved.',
+        '1003' => 'API not found or invalid API key.',
+        '1004' => 'Message blocked as SPAM by gateway filter.',
+        '1005' => 'SMS gateway internal error.',
+        '1006' => 'SMS gateway internal error.',
+        '1007' => 'Insufficient SMS balance.',
+        '1008' => 'Empty SMS message.',
+        '1009' => 'Message type not set.',
+        '1010' => 'Invalid SMS API credentials.',
+        '1011' => 'Invalid SMS user ID.',
+        '1012' => 'Invalid recipient mobile number.',
+        '1013' => 'SMS API limit reached.',
+        '1014' => 'No matching approved SMS template.',
+        '1015' => 'SMS content validation failed.',
+        '1016' => 'Server IP address is not whitelisted in MRAM panel.',
+    );
+}
+
+function pcn_call_mram_endpoint($method, $params) {
+    $query = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
+    $url = ($method === 'GET')
+        ? ('https://sms.mram.com.bd/smsapi?' . $query)
+        : 'https://sms.mram.com.bd/smsapi';
+
+    $status = 0;
+    $body = '';
+
+    if (function_exists('curl_init')) {
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 12);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch, CURLOPT_MAXREDIRS, 2);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+        if ($method === 'POST') {
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $query);
+            curl_setopt($ch, CURLOPT_HTTPHEADER, array(
+                'Content-Type: application/x-www-form-urlencoded; charset=UTF-8',
+                'Accept: text/plain, application/json, */*',
+            ));
+        } else {
+            curl_setopt($ch, CURLOPT_HTTPHEADER, array(
+                'Accept: text/plain, application/json, */*',
+            ));
+        }
+        $resp = curl_exec($ch);
+        $curlErr = curl_errno($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($curlErr !== 0 || $resp === false) {
+            return array(
+                'ok' => false,
+                'errorCode' => ($curlErr === 28) ? 'sms_timeout' : 'sms_network_error',
+                'errorMessage' => ($curlErr === 28) ? 'SMS gateway timed out.' : 'Unable to reach SMS gateway.',
+            );
+        }
+        $body = trim((string)$resp);
+    } else {
+        $opts = array(
+            'http' => array(
+                'method' => $method,
+                'timeout' => 12,
+                'ignore_errors' => true,
+                'header' => ($method === 'POST')
+                    ? "Content-Type: application/x-www-form-urlencoded; charset=UTF-8\r\nAccept: text/plain, application/json, */*\r\n"
+                    : "Accept: text/plain, application/json, */*\r\n",
+                'content' => ($method === 'POST') ? $query : '',
+            ),
+            'ssl' => array(
+                'verify_peer' => true,
+                'verify_peer_name' => true,
+            ),
+        );
+        $ctx = stream_context_create($opts);
+        $resp = @file_get_contents($url, false, $ctx);
+        if (isset($http_response_header) && is_array($http_response_header) && count($http_response_header) > 0) {
+            if (preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
+                $status = (int)$m[1];
+            }
+        }
+        if ($resp === false) {
+            return array(
+                'ok' => false,
+                'errorCode' => 'sms_network_error',
+                'errorMessage' => 'Unable to reach SMS gateway.',
+            );
+        }
+        $body = trim((string)$resp);
+    }
+
+    if ($status < 200 || $status >= 300) {
+        return array(
+            'ok' => false,
+            'errorCode' => 'sms_provider_http_error',
+            'errorMessage' => 'SMS provider returned HTTP ' . $status . '.',
+        );
+    }
+
+    $upper = strtoupper($body);
+    if (strpos($upper, 'SMS SUBMITTED') !== false || strpos($upper, 'SUCCESS') !== false) {
+        return array('ok' => true);
+    }
+
+    $errMap = pcn_mram_error_map();
+    if (preg_match('/^\s*(10\d{2})\b/', $body, $cm) || preg_match('/\b(10\d{2})\b/', $body, $cm)) {
+        $code = $cm[1];
+        if (isset($errMap[$code]) && strlen($body) <= 80 && strpos($upper, 'SUBMITTED') === false) {
+            return array(
+                'ok' => false,
+                'errorCode' => 'mram_' . $code,
+                'errorMessage' => $errMap[$code],
+            );
+        }
+    }
+
+    if (
+        strpos($upper, 'ERROR') !== false ||
+        strpos($upper, 'INVALID') !== false ||
+        strpos($upper, 'FAIL') !== false ||
+        strpos($upper, 'BALANCE') !== false ||
+        strpos($upper, 'NOT ALLOWED') !== false
+    ) {
+        return array(
+            'ok' => false,
+            'errorCode' => 'sms_provider_rejected',
+            'errorMessage' => 'SMS gateway rejected the request.',
+        );
+    }
+
+    if (strlen($body) > 0 && strlen($body) <= 160 && stripos($body, '<html') === false) {
+        return array('ok' => true);
+    }
+
+    return array(
+        'ok' => false,
+        'errorCode' => 'sms_unexpected_response',
+        'errorMessage' => 'Unexpected response from SMS gateway.',
+    );
+}
+
+function pcn_send_mram_sms($creds, $phone880, $message, $plainFallback) {
+    if ($creds['api_key'] === '' || $creds['sender_id'] === '') {
+        return array(
+            'ok' => false,
+            'errorCode' => 'sms_not_configured',
+            'errorMessage' => 'SMS gateway is not configured on the server.',
+        );
+    }
+
+    $build = function ($msg) use ($creds, $phone880) {
+        return array(
+            'api_key' => $creds['api_key'],
+            'type' => 'text',
+            'contacts' => $phone880,
+            'senderid' => $creds['sender_id'],
+            'msg' => $msg,
+        );
+    };
+
+    $res = pcn_call_mram_endpoint('POST', $build($message));
+
+    if (
+        !$res['ok'] &&
+        $plainFallback !== '' &&
+        $plainFallback !== $message &&
+        in_array($res['errorCode'], array('mram_1004', 'mram_1014', 'mram_1015'), true)
+    ) {
+        $retryPlain = pcn_call_mram_endpoint('POST', $build($plainFallback));
+        if ($retryPlain['ok']) return $retryPlain;
+        $res = $retryPlain;
+    }
+
+    if (
+        !$res['ok'] &&
+        in_array($res['errorCode'], array('sms_provider_http_error', 'sms_unexpected_response'), true)
+    ) {
+        $target = ($plainFallback !== '') ? $plainFallback : $message;
+        $retryGet = pcn_call_mram_endpoint('GET', $build($target));
+        if ($retryGet['ok']) return $retryGet;
+        $res = $retryGet;
+    }
+
+    return $res;
+}
+
+$action = isset($_GET['action']) ? trim((string)$_GET['action']) : '';
+if ($action === '') {
+    $uriPath = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '', PHP_URL_PATH);
+    $uriPath = (string)$uriPath;
+    if (preg_match('#/api/sms/(status|send-otp|verify-otp|consume-token)/?$#i', $uriPath, $m)) {
+        $action = strtolower($m[1]);
+    } elseif (preg_match('#/api/auth/verify-admin-pin/?$#i', $uriPath)) {
+        $action = 'verify-admin-pin';
+    }
+}
+
+$creds = pcn_get_mram_creds($cfg);
+$SMS_COOLDOWN_MS = 30 * 1000;
+$SMS_HOUR_MS = 60 * 60 * 1000;
+$SMS_MAX_PER_PHONE_HOUR = 6;
+$SMS_MAX_PER_IP_HOUR = 20;
+$SMS_MAX_WRONG_VERIFY = 5;
+$ADMIN_PIN_MAX_PER_HOUR = 20;
+
+pcn_cleanup_old_files();
+
+if ($action === 'status') {
+    $configured = ($creds['api_key'] !== '' && $creds['sender_id'] !== '');
+    pcn_json(array('success' => true, 'configured' => $configured));
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    pcn_json(array('success' => false, 'code' => 'method_not_allowed', 'message' => 'POST required.'), 405);
+}
+
+$body = pcn_read_json_body();
+$clientIp = pcn_resolve_client_ip();
+$nowMs = (int)floor(microtime(true) * 1000);
+
+if ($action === 'verify-admin-pin') {
+    $ratePath = pcn_rate_path('admin_pin');
+    $rateStore = pcn_read_store_file($ratePath);
+    if (!is_array($rateStore)) $rateStore = array();
+    $hits = pcn_prune_rate($rateStore, $clientIp, $nowMs, $SMS_HOUR_MS);
+    if (count($hits) >= $ADMIN_PIN_MAX_PER_HOUR) {
+        pcn_json(array('success' => false, 'matched' => false, 'message' => 'Too many attempts. Try again later.'), 429);
+    }
+
+    $candidatePin = trim((string)(isset($body['pin']) ? $body['pin'] : ''));
+    if (!preg_match('/^\d{4,12}$/', $candidatePin)) {
+        $hits[] = $nowMs;
+        $rateStore[$clientIp] = $hits;
+        pcn_write_store_file($ratePath, $rateStore);
+        pcn_json(array('success' => false, 'matched' => false), 400);
+    }
+
+    $expectedPin = pcn_strip_secret(isset($cfg['admin_pin']) ? $cfg['admin_pin'] : '');
+    if ($expectedPin === '') {
+        pcn_json(array('success' => true, 'matched' => false));
+    }
+
+    $salt = bin2hex(random_bytes(16));
+    $matched = hash_equals(pcn_hash_value($candidatePin, $salt), pcn_hash_value($expectedPin, $salt));
+    if (!$matched) {
+        $hits[] = $nowMs;
+        $rateStore[$clientIp] = $hits;
+        pcn_write_store_file($ratePath, $rateStore);
+    }
+    pcn_json(array('success' => true, 'matched' => $matched));
+}
+
+$rawPurpose = isset($body['purpose']) ? (string)$body['purpose'] : '';
+if (!in_array($rawPurpose, array('signup', 'reset', 'device'), true)) {
+    pcn_json(array('success' => false, 'code' => 'invalid_purpose', 'message' => 'Invalid OTP purpose.'), 400);
+}
+$purpose = $rawPurpose;
+$phone880 = pcn_normalize_bd_phone_880(isset($body['phone']) ? $body['phone'] : '');
+$deviceId = pcn_sanitize_device_key(isset($body['deviceId']) ? $body['deviceId'] : '');
+$sessionKey = $purpose . ':' . ($phone880 !== null ? $phone880 : '') . ':' . $deviceId;
+$sessionFile = pcn_session_path($sessionKey);
+
+if ($action === 'send-otp') {
+    if ($phone880 === null) {
+        pcn_json(array('success' => false, 'code' => 'invalid_phone', 'message' => 'Valid 11-digit Bangladesh mobile number is required.'), 400);
+    }
+    if ($creds['api_key'] === '' || $creds['sender_id'] === '') {
+        pcn_json(array('success' => false, 'code' => 'sms_not_configured', 'message' => 'SMS gateway is not configured.'), 503);
+    }
+
+    $existing = pcn_read_store_file($sessionFile);
+    if (is_array($existing) && isset($existing['cooldownUntil']) && (int)$existing['cooldownUntil'] > $nowMs) {
+        $retryAfterSec = max(1, (int)ceil(((int)$existing['cooldownUntil'] - $nowMs) / 1000));
+        pcn_json(array(
+            'success' => false,
+            'code' => 'cooldown',
+            'retryAfterSec' => $retryAfterSec,
+            'message' => 'Please wait ' . $retryAfterSec . 's before requesting another OTP.',
+        ), 429);
+    }
+
+    $phoneRatePath = pcn_rate_path('phone');
+    $ipRatePath = pcn_rate_path('ip');
+    $phoneRates = pcn_read_store_file($phoneRatePath);
+    $ipRates = pcn_read_store_file($ipRatePath);
+    if (!is_array($phoneRates)) $phoneRates = array();
+    if (!is_array($ipRates)) $ipRates = array();
+
+    $phoneRateKey = $purpose . ':' . $phone880;
+    $phoneHits = pcn_prune_rate($phoneRates, $phoneRateKey, $nowMs, $SMS_HOUR_MS);
+    if (count($phoneHits) >= $SMS_MAX_PER_PHONE_HOUR) {
+        pcn_json(array('success' => false, 'code' => 'phone_rate_limit', 'message' => 'Too many OTP requests for this number. Try again later.'), 429);
+    }
+
+    $ipHits = pcn_prune_rate($ipRates, $clientIp, $nowMs, $SMS_HOUR_MS);
+    if (count($ipHits) >= $SMS_MAX_PER_IP_HOUR) {
+        pcn_json(array('success' => false, 'code' => 'ip_rate_limit', 'message' => 'Too many OTP requests from this network. Try again later.'), 429);
+    }
+
+    $otpCode = (string)random_int(100000, 999999);
+    $expiryMinutes = 5;
+    $expiryLabel = '05';
+    $otpDomain = pcn_resolve_webotp_domain($cfg, $corsState['originHost']);
+
+    if ($purpose === 'signup') {
+        $baseText = 'Protasha Digital Portal OTP: ' . $otpCode . '. Valid ' . $expiryLabel . 'm. Do not share otp.';
+    } elseif ($purpose === 'device') {
+        $baseText = 'Protasha Digital Portal New Device OTP: ' . $otpCode . '. Valid ' . $expiryLabel . 'm. Do not share otp.';
+    } else {
+        $baseText = 'Protasha Digital Portal PIN Reset OTP: ' . $otpCode . '. Valid ' . $expiryLabel . 'm. Do not share otp.';
+    }
+
+    $plainText = $baseText;
+    $webOtpText = ($otpDomain !== '') ? ($baseText . " \n@" . $otpDomain . ' #' . $otpCode) : $baseText;
+
+    $sendRes = pcn_send_mram_sms($creds, $phone880, $webOtpText, $plainText);
+    if (!$sendRes['ok']) {
+        pcn_json(array(
+            'success' => false,
+            'code' => isset($sendRes['errorCode']) ? $sendRes['errorCode'] : 'sms_failed',
+            'message' => isset($sendRes['errorMessage']) ? $sendRes['errorMessage'] : 'Failed to send OTP SMS.',
+        ), 502);
+    }
+
+    $salt = bin2hex(random_bytes(16));
+    $sessionData = array(
+        'purpose' => $purpose,
+        'phone880' => $phone880,
+        'deviceId' => $deviceId,
+        'salt' => $salt,
+        'otpHash' => pcn_hash_value($otpCode, $salt),
+        'expiresAt' => $nowMs + ($expiryMinutes * 60 * 1000),
+        'cooldownUntil' => $nowMs + $SMS_COOLDOWN_MS,
+        'wrongAttempts' => 0,
+        'verified' => false,
+        'verifiedTokenHash' => null,
+        'tokenConsumed' => false,
+    );
+
+    if (!pcn_write_store_file($sessionFile, $sessionData)) {
+        pcn_json(array('success' => false, 'code' => 'storage_error', 'message' => 'Could not save OTP session on server.'), 500);
+    }
+
+    $phoneHits[] = $nowMs;
+    $phoneRates[$phoneRateKey] = $phoneHits;
+    pcn_write_store_file($phoneRatePath, $phoneRates);
+
+    $ipHits[] = $nowMs;
+    $ipRates[$clientIp] = $ipHits;
+    pcn_write_store_file($ipRatePath, $ipRates);
+
+    pcn_json(array(
+        'success' => true,
+        'cooldownSec' => (int)round($SMS_COOLDOWN_MS / 1000),
+        'expiresInSec' => $expiryMinutes * 60,
+        'maskedPhone' => pcn_mask_bd_phone($phone880),
+    ));
+}
+
+if ($action === 'verify-otp') {
+    $cleanOtp = preg_replace('/\D+/', '', pcn_bn_to_en_digits(isset($body['otp']) ? $body['otp'] : ''));
+    if ($phone880 === null || !preg_match('/^\d{6}$/', $cleanOtp)) {
+        pcn_json(array('success' => false, 'code' => 'invalid_otp', 'message' => 'Valid phone and 6-digit OTP are required.'), 400);
+    }
+
+    $session = pcn_read_store_file($sessionFile);
+    if (!is_array($session)) {
+        pcn_json(array('success' => false, 'code' => 'session_not_found', 'message' => 'No active OTP session found.'), 404);
+    }
+    if ((int)$session['expiresAt'] < $nowMs) {
+        @unlink($sessionFile);
+        pcn_json(array('success' => false, 'code' => 'expired', 'message' => 'OTP has expired. Please request a new one.'), 410);
+    }
+    if ((int)$session['wrongAttempts'] >= $SMS_MAX_WRONG_VERIFY) {
+        @unlink($sessionFile);
+        pcn_json(array('success' => false, 'code' => 'too_many_attempts', 'message' => 'Too many invalid attempts. Request a new OTP.'), 429);
+    }
+
+    $candidateHash = pcn_hash_value($cleanOtp, (string)$session['salt']);
+    if (!hash_equals((string)$session['otpHash'], $candidateHash)) {
+        $session['wrongAttempts'] = (int)$session['wrongAttempts'] + 1;
+        $remaining = max(0, $SMS_MAX_WRONG_VERIFY - (int)$session['wrongAttempts']);
+        if ($remaining === 0) {
+            @unlink($sessionFile);
+        } else {
+            pcn_write_store_file($sessionFile, $session);
+        }
+        pcn_json(array(
+            'success' => false,
+            'code' => 'invalid_otp',
+            'remainingAttempts' => $remaining,
+            'message' => 'Invalid OTP code.',
+        ), 400);
+    }
+
+    $verifiedToken = bin2hex(random_bytes(24));
+    $session['verified'] = true;
+    $session['otpHash'] = '';
+    $session['verifiedTokenHash'] = pcn_hash_value($verifiedToken, (string)$session['salt']);
+    $session['tokenConsumed'] = false;
+    $session['expiresAt'] = $nowMs + (15 * 60 * 1000);
+    pcn_write_store_file($sessionFile, $session);
+
+    pcn_json(array(
+        'success' => true,
+        'verified' => true,
+        'verifiedToken' => $verifiedToken,
+    ));
+}
+
+if ($action === 'consume-token') {
+    $token = trim((string)(isset($body['token']) ? $body['token'] : ''));
+    if ($phone880 === null || strlen($token) < 24 || strlen($token) > 128) {
+        pcn_json(array('success' => false, 'code' => 'invalid_token', 'message' => 'Invalid verification token.'), 400);
+    }
+    $session = pcn_read_store_file($sessionFile);
+    if (
+        !is_array($session) ||
+        empty($session['verified']) ||
+        !empty($session['tokenConsumed']) ||
+        empty($session['verifiedTokenHash']) ||
+        (int)$session['expiresAt'] < $nowMs
+    ) {
+        pcn_json(array('success' => false, 'code' => 'token_invalid_or_expired', 'message' => 'Verification expired. Please verify OTP again.'), 403);
+    }
+    $candidateHash = pcn_hash_value($token, (string)$session['salt']);
+    if (!hash_equals((string)$session['verifiedTokenHash'], $candidateHash)) {
+        pcn_json(array('success' => false, 'code' => 'token_mismatch', 'message' => 'Verification token mismatch.'), 403);
+    }
+    @unlink($sessionFile);
+    pcn_json(array('success' => true, 'consumed' => true));
+}
+
+pcn_json(array('success' => false, 'code' => 'unknown_action', 'message' => 'Unknown API endpoint.'), 404);

@@ -61,6 +61,7 @@ export interface ApkConfig {
   customHtml: string;
   userAgent: string;
   deepLinkHost: string;
+  apiBaseUrl: string;
   permissions: AndroidPermissions;
   features: WebViewFeatures;
   icon: IconConfig;

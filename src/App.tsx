@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Upload, Trash2, CheckCircle2, AlertCircle, ExternalLink } from 'lucide-react';
+import { Download, Upload, Trash2, CheckCircle2, AlertCircle, ExternalLink, Copy, Check } from 'lucide-react';
 import type { ApkConfig, ImportedFile, PackageSummary, SourceMode } from './types/apk';
 import { validateApkConfig } from './lib/androidTemplates';
 import { renderPreviewDataUrl } from './lib/iconRenderer';
@@ -27,8 +27,8 @@ const INITIAL_CONFIG: ApkConfig = {
   appName: 'প্রত্যাশা ক্যাবল নেটওয়ার্ক',
   shortName: 'প্রত্যাশা',
   packageName: 'com.protasha.portal',
-  versionName: '2.9.7',
-  versionCode: 297,
+  versionName: '2.9.9',
+  versionCode: 299,
   minSdk: 24,
   targetSdk: 35,
   compileSdk: 35,
@@ -37,10 +37,11 @@ const INITIAL_CONFIG: ApkConfig = {
   statusBarDarkIcons: false,
   orientation: 'portrait',
   sourceMode: 'github',
-  targetUrl: 'https://protashacablenetwork.github.io/Protasha-Portal/',
+  targetUrl: 'https://protashaprotal.page.gd/',
   customHtml: defaultSampleHtml('প্রত্যাশা ক্যাবল নেটওয়ার্ক', '#E52E2E'),
   userAgent: '',
-  deepLinkHost: 'protashacablenetwork.github.io',
+  deepLinkHost: 'protashaprotal.page.gd',
+  apiBaseUrl: 'https://protashaprotal.page.gd',
   permissions: {
     internet: true,
     networkState: true,
@@ -137,6 +138,7 @@ export default function App() {
     kind?: 'dist' | 'full';
   } | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [copiedCors, setCopiedCors] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load real Protasha-Portal repository archive bundled in /public/protasha-repo/
@@ -348,7 +350,7 @@ export default function App() {
                   প্রত্যাশা ক্যাবল নেটওয়ার্ক — Android APK প্যাকেজার
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-600 max-w-2xl leading-relaxed">
-                  আপডেটেড GitHub রিপোজিটরি <code className="font-mono text-xs text-slate-800">Protashacablenetwork/Protasha-Portal</code> (v2.9.7) থেকে সম্পূর্ণ প্রোডাকশন বিল্ড ও সোর্স কোড সংযুক্ত করা হয়েছে। আগের সব পুরোনো ডেটা বাদ দিয়ে নতুন ফাইলগুলোই ব্যবহার করা হচ্ছে।
+                  আপডেটেড GitHub রিপোজিটরি <code className="font-mono text-xs text-slate-800">Protashacablenetwork/Protasha-Portal</code> (v{bundledRepo?.meta.versionName || config.versionName}) থেকে সম্পূর্ণ প্রোডাকশন বিল্ড ও সোর্স কোড সংযুক্ত করা হয়েছে। আগের সব পুরোনো ডেটা বাদ দিয়ে নতুন ফাইলগুলোই ব্যবহার করা হচ্ছে।
                 </p>
               </div>
 
@@ -437,6 +439,8 @@ export default function App() {
                             <code className="font-mono">apple-touch-icon.png</code>,{' '}
                             <code className="font-mono">favicon.ico</code>,{' '}
                             <code className="font-mono">firebase-messaging-sw.js</code>,{' '}
+                            <code className="font-mono">api-config.json</code>,{' '}
+                            <code className="font-mono">api/otp_api.php</code>,{' '}
                             <code className="font-mono">hero-templates/*</code> (৮টি হিরো ছবি),{' '}
                             <code className="font-mono">ay-byay.html</code>,{' '}
                             <code className="font-mono">bill-manager-pro.html</code>,{' '}
@@ -445,6 +449,67 @@ export default function App() {
                             <code className="font-mono">firestore.rules</code> ও <code className="font-mono">data/</code>।
                             একটি ফাইলও বাদ দেওয়া হয়নি।
                           </p>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+                          <label className="block text-xs font-semibold text-slate-900">
+                            API সার্ভার Base URL (SMS OTP ও অ্যাডমিন পিন — <code className="font-mono">api-config.json</code>)
+                          </label>
+                          <input
+                            type="url"
+                            value={config.apiBaseUrl}
+                            onChange={(e) => updateConfig('apiBaseUrl', e.target.value)}
+                            placeholder="https://protashaprotal.page.gd"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/15"
+                          />
+                          <p className="text-[11px] text-slate-600 leading-relaxed">
+                            ডিফল্ট হিসেবে <code className="font-mono">https://protashaprotal.page.gd</code> সেট করা হয়েছে।{' '}
+                            <strong>FreeWebToApk ZIP</strong> থেকে OTP পাঠাতে আপনার হোস্টিংয়ের{' '}
+                            <code className="font-mono">api/sms_config.php</code> ফাইলে নিচের লাইনটি যোগ করে সেভ করুন (নাহলে <code className="font-mono">403 cors_origin_denied</code> দেবে)। আর{' '}
+                            <strong>Android Studio / GitHub Actions APK</strong>-তে সরাসরি same-origin OTP কাজ করবে।
+                          </p>
+                          <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-900 px-3 py-2 text-[11px] text-slate-100">
+                            <code className="font-mono overflow-x-auto whitespace-nowrap">
+                              {"'cors_allowed_origins' => 'https://protashaprotal.page.gd,https://localhost,http://localhost,https://appassets.androidplatform.net',"}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(
+                                  "'cors_allowed_origins' => 'https://protashaprotal.page.gd,https://localhost,http://localhost,https://appassets.androidplatform.net',"
+                                );
+                                setCopiedCors(true);
+                                setTimeout(() => setCopiedCors(false), 1600);
+                              }}
+                              className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                              aria-label="Copy CORS config line"
+                            >
+                              {copiedCors ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-slate-500">
+                              FreeWebToApk (<code className="font-mono">file://</code> বা <code className="font-mono">localhost:PORT</code>) থেকে OTP পাঠাতে হোস্টিংয়ের <code className="font-mono">public/api/otp_api.php</code>-এ এই আপডেটেড ফাইলটি দিন:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const phpFile = summary?.files.find(
+                                  (f) => f.path === 'app/src/main/assets/www/api/otp_api.php'
+                                );
+                                if (!phpFile) return;
+                                const bytes = phpFile.contentBytes || new TextEncoder().encode(phpFile.contentText || '');
+                                const copy = new Uint8Array(bytes.byteLength);
+                                copy.set(bytes);
+                                triggerBlobDownload(new Blob([copy.buffer], { type: 'application/x-httpd-php' }), 'otp_api.php');
+                              }}
+                              disabled={!summary}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/30 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>আপডেটেড otp_api.php ডাউনলোড</span>
+                            </button>
+                          </div>
                         </div>
 
                         <label className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 px-4 py-3 cursor-pointer hover:bg-slate-50">

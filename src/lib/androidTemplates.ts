@@ -72,8 +72,20 @@ export function buildAndroidTemplates(config: ApkConfig): TemplateFile[] {
     config.sourceMode === 'github' ||
     config.sourceMode === 'upload' ||
     config.sourceMode === 'html';
+  const apiAssetHost = (() => {
+    if (!isLocalAssets) return 'appassets.androidplatform.net';
+    const rawApi = config.apiBaseUrl.trim();
+    if (!rawApi) return 'appassets.androidplatform.net';
+    try {
+      const u = new URL(rawApi);
+      if (u.protocol === 'https:' && u.hostname && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') {
+        return u.hostname.toLowerCase();
+      }
+    } catch {}
+    return 'appassets.androidplatform.net';
+  })();
   const startUrl = isLocalAssets
-    ? 'https://appassets.androidplatform.net/index.html'
+    ? `https://${apiAssetHost}/index.html`
     : config.targetUrl.trim();
 
   const deepHost = config.deepLinkHost.trim() || (() => {
@@ -500,8 +512,11 @@ ${config.features.pullToRefresh ? '    private lateinit var swipeRefresh: SwipeR
         }
     }
 
+    private val assetDomain = "${safeKotlinString(apiAssetHost)}"
+
     private val assetLoader by lazy {
         WebViewAssetLoader.Builder()
+            .setDomain(assetDomain)
             .addPathHandler("/Protasha-Portal/assets/", wwwSubdirHandler("assets/"))
             .addPathHandler("/Protasha-Portal/", wwwSubdirHandler(""))
             .addPathHandler("/assets/www/", wwwSubdirHandler(""))
@@ -670,11 +685,20 @@ ${config.features.jsBridge ? '        webView.addJavascriptInterface(WebAppInter
                 view: WebView,
                 request: WebResourceRequest
             ): WebResourceResponse? {
-                return if (isLocalAssetMode) {
-                    assetLoader.shouldInterceptRequest(request.url)
-                } else {
-                    super.shouldInterceptRequest(view, request)
+                if (isLocalAssetMode) {
+                    val reqHost = request.url.host?.lowercase() ?: ""
+                    val reqPath = request.url.path ?: ""
+                    if (reqHost == assetDomain && reqPath.startsWith("/api/")) {
+                        return null
+                    }
+                    val res = assetLoader.shouldInterceptRequest(request.url)
+                    if (res != null) return res
+                    if (reqHost == assetDomain && request.isForMainFrame && !reqPath.contains(".")) {
+                        return assetLoader.shouldInterceptRequest(Uri.parse("https://$assetDomain/index.html"))
+                    }
+                    return null
                 }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun shouldOverrideUrlLoading(
@@ -696,6 +720,7 @@ ${config.features.jsBridge ? '        webView.addJavascriptInterface(WebAppInter
                         !targetHost.isNullOrBlank() &&
                         targetHost != startHost &&
                         !targetHost.endsWith(".$startHost") &&
+                        targetHost != assetDomain &&
                         targetHost != "appassets.androidplatform.net"
                     ) {
                         openExternalIntent(Intent(Intent.ACTION_VIEW, uri))
